@@ -1,0 +1,17 @@
+import { XmssTree, Hypertree, HashSuite, verifyXmss, verifyHypertree, DEFAULT_HYPERTREE } from "../src/hashsig.ts";
+const seed = new Uint8Array(32).fill(7);
+const msg = new Uint8Array(32).fill(9);
+let t = Date.now();
+const x = new XmssTree(seed, 8);
+const pk = x.publicKey();
+console.log("xmss h8 keygen ms", Date.now() - t);
+t = Date.now();
+const s = x.sign(msg, 3);
+console.log("xmss sign ms", Date.now() - t, "verify", verifyXmss(new HashSuite("keccak256"), pk, msg, s, 8));
+t = Date.now();
+const ht = new Hypertree(seed, DEFAULT_HYPERTREE);
+const hpk = ht.publicKey();
+console.log("ht top keygen ms", Date.now() - t);
+t = Date.now();
+const hs = ht.sign(msg, 123456789n);
+console.log("ht sign ms", Date.now() - t, "verify", verifyHypertree(new HashSuite("keccak256"), hpk, msg, hs, DEFAULT_HYPERTREE));

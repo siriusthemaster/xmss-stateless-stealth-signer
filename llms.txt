@@ -1,0 +1,20 @@
+# xmss-stateless-stealth-signer
+
+Crash-safe leaf guard for hash-based post-quantum stealth spending keys: write-ahead leaf reservation, freshness checks against an external monotonic counter or boot ticket, stateless XMSS^MT hypertree fallback, and an on-chain verifier that rejects a second distinct digest on a consumed leaf.
+
+## Commands
+
+- cd protocol/contracts && forge test
+- cd protocol && ./scripts/forge-seeded.sh
+- cd protocol/sdk && npm test
+- cd protocol/contracts && slither . --fail-high
+
+## Interface
+
+PqStealthLeafGuardVerifier.verifyAndConsumeXmss(bytes32 keyId, bytes context, bytes message, XmssSig sig) returns (RecordResult)
+PqStealthLeafGuardVerifier.verifyXmssView(bytes32 keyId, bytes context, bytes message, XmssSig sig) returns (bool)
+PqStealthLeafGuardVerifier.verifyAndRecordHypertree(bytes32 keyId, bytes context, bytes message, HypertreeSig sig) returns (RecordResult)
+
+## Limits
+
+Prototype: small fixture trees, Keccak-256 instantiation of RFC 8391 structure, about 7.76M gas per XMSS verification at height 6 and about 30.24M gas per 4x3 hypertree verification. Callers must put chain id and verifier address into context.

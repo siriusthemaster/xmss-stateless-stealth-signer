@@ -1,0 +1,26 @@
+{
+  "name": "xmss-stateless-stealth-signer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Crash-safe deterministic XMSS leaf guard with stateless hypertree fallback, air-gapped QR framing and crash-recovery chaos fuzzing for hash-based post-quantum stealth spending.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "chaos": "tsx test/chaos.fuzz.ts",
+    "fixtures": "tsx scripts/generate-fixtures.ts",
+    "fixtures:check": "tsx scripts/generate-fixtures.ts --check"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "tsx": "^4.19.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -151,6 +151,7 @@ export class LeafGuard {
   readonly hypertree: Hypertree;
   readonly htParams: HypertreeParams;
   readonly keyId: Uint8Array;
+  private readonly htIndexKey: Uint8Array;
   readonly events: GuardEvent[] = [];
   private cfg: LeafGuardConfig;
   private store: DurableStore;
@@ -176,9 +177,20 @@ export class LeafGuard {
     const mk = (label: string) => this.suite.H(concatBytes(utf8(`pq-leafguard/${label}/v1`), cfg.masterSeed));
     this.xmss = new XmssTree(mk("stateful-xmss"), cfg.xmssHeight, this.suite.name);
     this.hypertree = new Hypertree(mk("stateless-hypertree"), this.htParams, this.suite.name);
+    this.htIndexKey = mk("hypertree-index-prf");
     const pk = this.xmss.publicKey();
     const hpk = this.hypertree.publicKey();
-    this.keyId = this.suite.H(concatBytes(utf8("pq-leafguard/key-id/v1"), pk.root, pk.pubSeed, hpk.root, hpk.pubSeed));
+    this.keyId = this.suite.H(
+      concatBytes(
+        utf8("pq-leafguard/key-id/v2"),
+        pk.root,
+        pk.pubSeed,
+        new Uint8Array([cfg.xmssHeight]),
+        hpk.root,
+        hpk.pubSeed,
+        new Uint8Array([this.htParams.layerHeight, this.htParams.layers]),
+      ),
+    );
     this.context = cfg.context ?? new Uint8Array(0);
   }
 
@@ -249,7 +261,7 @@ export class LeafGuard {
   }
 
   hypertreeIndexFor(digestHt: Uint8Array): bigint {
-    const h = this.suite.H(concatBytes(utf8("pq-leafguard/hypertree-index/v1"), this.keyId, digestHt));
+    const h = this.suite.H(concatBytes(utf8("pq-leafguard/hypertree-index/v2"), this.htIndexKey, this.keyId, digestHt));
     const bits = BigInt(hypertreeIndexBits(this.htParams));
     let v = 0n;
     for (let i = 0; i < 8; i++) v = (v << 8n) | BigInt(h[i]!);
@@ -271,25 +283,51 @@ export class LeafGuard {
     else if (!equalBytes(state.keyId, this.keyId)) reason = "state-corrupt";
     else if (!equalBytes(state.deviceId, this.cfg.deviceId)) reason = "device-mismatch";
 
+    const counter = this.store.readCounter();
     if (state && reason === "none") {
       // I3: same digest already reserved -> deterministic re-sign on the same leaf/index.
       const prev = this.findReservation(state, dX, dH);
       if (prev) {
-        this.events.push({ type: "resign", detail: `kind=${prev.kind} index=${prev.index}` });
-        if (prev.kind === 0) return this.releaseXmss(dX, Number(prev.index), true);
-        return this.releaseHypertree(dH, prev.index, true, "none");
+        if (prev.kind === 1) {
+          this.events.push({ type: "resign", detail: `kind=1 index=${prev.index}` });
+          return this.releaseHypertree(dH, prev.index, true, "none");
+        }
+        // Stateful XMSS re-sign (kind === 0) must still pass freshness checks and finish any
+        // interrupted counter bump (counter + 1 === generation) before releasing the signature.
+        if (counter !== null) {
+          if (counter > state.generation) {
+            reason = "rollback-counter";
+          } else if (counter + 1n < state.generation) {
+            reason = "anchor-behind";
+          } else {
+            if (counter + 1n === state.generation) {
+              this.store.bumpCounter(state.generation);
+            }
+            this.events.push({ type: "resign", detail: `kind=0 index=${prev.index}` });
+            return this.releaseXmss(dX, Number(prev.index), true);
+          }
+        } else {
+          const ticket = this.readTicket();
+          if (this.processTicket === null || ticket === null || ticket !== this.processTicket) {
+            reason = "rollback-ticket";
+          } else if (!this.cfg.allowStatefulWithoutCounter || this.restarted) {
+            reason = "no-monotonic-anchor";
+          } else {
+            this.events.push({ type: "resign", detail: `kind=0 index=${prev.index}` });
+            return this.releaseXmss(dX, Number(prev.index), true);
+          }
+        }
       }
-      if (state.fallback) reason = "already-fallback";
+      if (reason === "none" && state.fallback) reason = "already-fallback";
     }
 
-    const counter = this.store.readCounter();
     if (state && reason === "none") {
       if (counter !== null) {
         if (counter > state.generation) reason = "rollback-counter";
         else if (counter + 1n < state.generation) {
-        // The anchor is further behind than a single crash between commit and bump can explain:
-        // the anchor was reset or belongs to another device (e.g. restore onto a fresh device).
-        reason = "anchor-behind";
+          // The anchor is further behind than a single crash between commit and bump can explain:
+          // the anchor was reset or belongs to another device (e.g. restore onto a fresh device).
+          reason = "anchor-behind";
         }
       } else {
         const ticket = this.readTicket();

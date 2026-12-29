@@ -84,12 +84,27 @@ contract PqStealthLeafGuardVerifier {
 
     // ------------------------------------------------------------------ registration
 
-    function computeKeyId(bytes32 xmssRoot, bytes32 xmssPubSeed, bytes32 htRoot, bytes32 htPubSeed)
-        public
-        pure
-        returns (bytes32)
-    {
-        return keccak256(abi.encodePacked("pq-leafguard/key-id/v1", xmssRoot, xmssPubSeed, htRoot, htPubSeed));
+    function computeKeyId(
+        bytes32 xmssRoot,
+        bytes32 xmssPubSeed,
+        uint8 xmssHeight,
+        bytes32 htRoot,
+        bytes32 htPubSeed,
+        uint8 htLayerHeight,
+        uint8 htLayers
+    ) public pure returns (bytes32) {
+        return keccak256(
+            abi.encodePacked(
+                "pq-leafguard/key-id/v2",
+                xmssRoot,
+                xmssPubSeed,
+                xmssHeight,
+                htRoot,
+                htPubSeed,
+                htLayerHeight,
+                htLayers
+            )
+        );
     }
 
     function registerKey(
@@ -104,7 +119,7 @@ contract PqStealthLeafGuardVerifier {
         if (xmssHeight == 0 || xmssHeight > MAX_XMSS_HEIGHT) revert BadHeight();
         if (htLayerHeight == 0 || htLayerHeight > 10 || htLayers == 0 || htLayers > MAX_HT_LAYERS) revert BadHeight();
         if (uint256(htLayerHeight) * uint256(htLayers) > 64) revert BadHeight();
-        keyId = computeKeyId(xmssRoot, xmssPubSeed, htRoot, htPubSeed);
+        keyId = computeKeyId(xmssRoot, xmssPubSeed, xmssHeight, htRoot, htPubSeed, htLayerHeight, htLayers);
         if (_keys[keyId].exists) revert KeyExists();
         _keys[keyId] = KeyRecord({
             xmssRoot: xmssRoot,
@@ -126,21 +141,20 @@ contract PqStealthLeafGuardVerifier {
 
     // ------------------------------------------------------------------ digests
 
-    function xmssDigest(bytes32 keyId, bytes calldata context, bytes calldata message) public view returns (bytes32) {
+    function xmssDigest(bytes32 keyId, bytes calldata context, bytes calldata message) public pure returns (bytes32) {
         return _digest("pq-leafguard/digest/xmss/v1", keyId, context, message);
     }
 
     function hypertreeDigestOf(bytes32 keyId, bytes calldata context, bytes calldata message)
         public
-        view
+        pure
         returns (bytes32)
     {
         return _digest("pq-leafguard/digest/hypertree/v1", keyId, context, message);
     }
 
-    /// @dev Mirrors the SDK digest, extended with chain id and verifier address for cross-domain replay protection.
-    ///      NOTE: the SDK binds context only; see README "domain separation" for how callers include chain id
-    ///      and verifier address inside `context`.
+    /// @dev Mirrors the SDK digest byte-for-byte. Does not read chain id or address(this) itself;
+    ///      callers MUST place chain id and verifier address inside `context`.
     function _digest(string memory scheme, bytes32 keyId, bytes calldata context, bytes calldata message)
         internal
         pure
@@ -269,78 +283,86 @@ contract PqStealthLeafGuardVerifier {
 
     // ------------------------------------------------------------------ hash-based primitives
 
-    /// @dev ADRS kept as 8 uint32 words in memory (RFC 8391 layout).
-    function _adrs(uint256 layer, uint256 tree, uint256 typ, uint256 ots)
+    /// @dev Pack RFC 8391 ADRS (8 big-endian uint32 words) into a single uint256 word.
+    ///      Word layout: [0:layer][1:tree_hi][2:tree_lo][3:typ][4:ots][5:chain/h][6:hash/idx][7:keyAndMask]
+    function _adrsBase(uint256 layer, uint256 tree, uint256 typ, uint256 ots) internal pure returns (uint256) {
+        return ((layer & 0xffffffff) << 224) | ((tree & 0xffffffffffffffff) << 160) | ((typ & 0xffffffff) << 128)
+            | ((ots & 0xffffffff) << 96);
+    }
+
+    /// @dev WOTS+ chain from `from` for `steps` steps using zero-allocation scratch-buffer keccak256.
+    function _chain(bytes32 x, uint256 from, uint256 steps, bytes32 seed, uint256 adrsWithChain)
         internal
         pure
-        returns (uint256[8] memory a)
+        returns (bytes32 tmp)
     {
-        a[0] = layer;
-        a[1] = tree >> 32;
-        a[2] = tree & 0xffffffff;
-        a[3] = typ;
-        a[4] = ots;
-    }
-
-    function _pack(uint256[8] memory a) internal pure returns (bytes memory out) {
-        out = new bytes(32);
-        for (uint256 i = 0; i < 8; i++) {
-            uint32 w = uint32(a[i]);
-            out[4 * i] = bytes1(uint8(w >> 24));
-            out[4 * i + 1] = bytes1(uint8(w >> 16));
-            out[4 * i + 2] = bytes1(uint8(w >> 8));
-            out[4 * i + 3] = bytes1(uint8(w));
+        tmp = x;
+        uint256 end = from + steps;
+        if (end > 16) end = 16;
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            for { let i := from } lt(i, end) { i := add(i, 1) } {
+                let a := or(adrsWithChain, shl(32, and(i, 0xffffffff)))
+                // key = PRF(seed, a | 0)
+                mstore(ptr, 3)
+                mstore(add(ptr, 0x20), seed)
+                mstore(add(ptr, 0x40), a)
+                let key := keccak256(ptr, 0x60)
+                // bm = PRF(seed, a | 1)
+                mstore(add(ptr, 0x40), or(a, 1))
+                let bm := keccak256(ptr, 0x60)
+                // tmp = F(key, tmp ^ bm)
+                mstore(ptr, 0)
+                mstore(add(ptr, 0x20), key)
+                mstore(add(ptr, 0x40), xor(tmp, bm))
+                tmp := keccak256(ptr, 0x60)
+            }
         }
-    }
-
-    function _prf(bytes32 seed, uint256[8] memory a) internal pure returns (bytes32) {
-        return keccak256(abi.encodePacked(bytes32(uint256(3)), seed, _pack(a)));
-    }
-
-    /// @dev WOTS+ chain from `from` for `steps` steps.
-    function _chain(bytes32 x, uint256 from, uint256 steps, bytes32 seed, uint256[8] memory a)
-        internal
-        pure
-        returns (bytes32)
-    {
-        bytes32 tmp = x;
-        for (uint256 i = from; i < from + steps && i < 16; i++) {
-            a[6] = i;
-            a[7] = 0;
-            bytes32 key = _prf(seed, a);
-            a[7] = 1;
-            bytes32 bm = _prf(seed, a);
-            tmp = keccak256(abi.encodePacked(bytes32(0), key, tmp ^ bm));
-        }
-        return tmp;
     }
 
     function _digits(bytes32 digest, uint8[67] memory d) internal pure {
         uint256 csum = 0;
-        for (uint256 i = 0; i < 32; i++) {
-            uint8 b = uint8(digest[i]);
-            d[2 * i] = b >> 4;
-            d[2 * i + 1] = b & 0x0f;
-            csum += 15 - (b >> 4) + 15 - (b & 0x0f);
+        unchecked {
+            for (uint256 i = 0; i < 32; i++) {
+                uint8 b = uint8(digest[i]);
+                uint8 hi = b >> 4;
+                uint8 lo = b & 0x0f;
+                d[2 * i] = hi;
+                d[2 * i + 1] = lo;
+                csum += (15 - hi) + (15 - lo);
+            }
+            csum <<= 4;
+            d[64] = uint8(csum >> 12) & 0x0f;
+            d[65] = uint8(csum >> 8) & 0x0f;
+            d[66] = uint8(csum >> 4) & 0x0f;
         }
-        csum <<= 4;
-        d[64] = uint8(csum >> 12) & 0x0f;
-        d[65] = uint8(csum >> 8) & 0x0f;
-        d[66] = uint8(csum >> 4) & 0x0f;
     }
 
-    function _randHash(bytes32 left, bytes32 right, bytes32 seed, uint256[8] memory a)
+    function _randHash(bytes32 left, bytes32 right, bytes32 seed, uint256 adrsNoMask)
         internal
         pure
-        returns (bytes32)
+        returns (bytes32 out)
     {
-        a[7] = 0;
-        bytes32 key = _prf(seed, a);
-        a[7] = 1;
-        bytes32 bm0 = _prf(seed, a);
-        a[7] = 2;
-        bytes32 bm1 = _prf(seed, a);
-        return keccak256(abi.encodePacked(bytes32(uint256(1)), key, left ^ bm0, right ^ bm1));
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            // key = PRF(seed, adrs | 0)
+            mstore(ptr, 3)
+            mstore(add(ptr, 0x20), seed)
+            mstore(add(ptr, 0x40), adrsNoMask)
+            let key := keccak256(ptr, 0x60)
+            // bm0 = PRF(seed, adrs | 1)
+            mstore(add(ptr, 0x40), or(adrsNoMask, 1))
+            let bm0 := keccak256(ptr, 0x60)
+            // bm1 = PRF(seed, adrs | 2)
+            mstore(add(ptr, 0x40), or(adrsNoMask, 2))
+            let bm1 := keccak256(ptr, 0x60)
+            // H(1, key, left ^ bm0, right ^ bm1)
+            mstore(ptr, 1)
+            mstore(add(ptr, 0x20), key)
+            mstore(add(ptr, 0x40), xor(left, bm0))
+            mstore(add(ptr, 0x60), xor(right, bm1))
+            out := keccak256(ptr, 0x80)
+        }
     }
 
     /// @dev Recover the L-tree compressed WOTS+ public key from a signature.
@@ -355,12 +377,14 @@ contract PqStealthLeafGuardVerifier {
     ) internal pure returns (bytes32) {
         uint8[67] memory d;
         _digits(digest, d);
-        uint256[8] memory a = _adrs(layer, tree, 0, ots);
+        uint256 base = _adrsBase(layer, tree, 0, ots);
         bytes32[67] memory nodes;
-        for (uint256 i = 0; i < WOTS_LEN; i++) {
-            a[5] = i;
-            bytes32 part = bytes32(sig[sigOffset + i * 32:sigOffset + (i + 1) * 32]);
-            nodes[i] = _chain(part, d[i], 15 - d[i], pubSeed, a);
+        unchecked {
+            for (uint256 i = 0; i < WOTS_LEN; i++) {
+                uint256 a = base | (i << 64);
+                bytes32 part = bytes32(sig[sigOffset + i * 32:sigOffset + (i + 1) * 32]);
+                nodes[i] = _chain(part, d[i], 15 - d[i], pubSeed, a);
+            }
         }
         return _ltree(nodes, pubSeed, layer, tree, ots);
     }
@@ -370,19 +394,20 @@ contract PqStealthLeafGuardVerifier {
         pure
         returns (bytes32)
     {
-        uint256[8] memory a = _adrs(layer, tree, 1, ots);
+        uint256 base = _adrsBase(layer, tree, 1, ots);
         uint256 len = WOTS_LEN;
         uint256 height = 0;
-        while (len > 1) {
-            a[5] = height;
-            uint256 half = len >> 1;
-            for (uint256 i = 0; i < half; i++) {
-                a[6] = i;
-                nodes[i] = _randHash(nodes[2 * i], nodes[2 * i + 1], seed, a);
+        unchecked {
+            while (len > 1) {
+                uint256 hBase = base | (height << 64);
+                uint256 half = len >> 1;
+                for (uint256 i = 0; i < half; i++) {
+                    nodes[i] = _randHash(nodes[2 * i], nodes[2 * i + 1], seed, hBase | (i << 32));
+                }
+                if (len & 1 == 1) nodes[half] = nodes[len - 1];
+                len = (len + 1) >> 1;
+                height++;
             }
-            if (len & 1 == 1) nodes[half] = nodes[len - 1];
-            len = (len + 1) >> 1;
-            height++;
         }
         return nodes[0];
     }
@@ -397,12 +422,13 @@ contract PqStealthLeafGuardVerifier {
         uint256 layer,
         uint256 tree
     ) internal pure returns (bytes32) {
-        uint256[8] memory a = _adrs(layer, tree, 2, 0);
-        for (uint256 j = 0; j < h; j++) {
-            a[5] = j;
-            a[6] = idx / (1 << (j + 1));
-            bytes32 sib = path[pathOffset + j];
-            node = ((idx >> j) & 1) == 0 ? _randHash(node, sib, seed, a) : _randHash(sib, node, seed, a);
+        uint256 base = _adrsBase(layer, tree, 2, 0);
+        unchecked {
+            for (uint256 j = 0; j < h; j++) {
+                uint256 a = base | (j << 64) | ((idx >> (j + 1)) << 32);
+                bytes32 sib = path[pathOffset + j];
+                node = ((idx >> j) & 1) == 0 ? _randHash(node, sib, seed, a) : _randHash(sib, node, seed, a);
+            }
         }
         return node;
     }

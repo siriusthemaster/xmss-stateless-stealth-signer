@@ -6,7 +6,7 @@ A stateful XMSS key must never sign two different digests with the same one-time
 
 1. **Write-ahead reservation.** Leaf `i` is durably reserved (fsync + atomic rename) before any signature byte for leaf `i` is computed.
 2. **Freshness proof before stateful signing.** A stateful leaf is released only when the guard can prove its state is fresh: an external monotonic counter (secure element, TPM NV counter or witness checkpoint) is present and not ahead of the persisted generation, or, within the process that created the key and only if the caller opts in, a boot ticket matches the live process.
-3. **Stateless fallback.** Otherwise the guard signs with an XMSS^MT hypertree whose index is `PRF(keyId, digest)`. It keeps no state, so it cannot be rolled back into reuse, and the same message always maps to the same index.
+3. **Stateless fallback.** Otherwise the guard signs with an XMSS^MT hypertree whose index is a keyed PRF (`Keccak-256(tag || sk_prf || keyId || digest)`, where `sk_prf` is derived from `masterSeed`). It keeps no state, so it cannot be rolled back into reuse, and the same message always maps to the same index.
 4. **On-chain defence in depth.** `PqStealthLeafGuardVerifier` records the first digest per `(keyId, leaf)` and rejects any later distinct digest for that leaf. Identical resubmission is idempotent.
 
 Author: Sirius (@siriusthemaster)
@@ -33,12 +33,12 @@ Author: Sirius (@siriusthemaster)
 
 | Call | Gas |
 | --- | --- |
-| `verifyAndConsumeXmss` (height 6, first consume) | 7,755,205 |
-| `verifyAndConsumeXmss` (idempotent resubmit) | 7,679,986 |
-| `verifyXmssView` (height 6, no state change) | 7,616,805 |
-| `verifyAndRecordHypertree` (4 layers x height 3) | 30,239,091 |
+| `verifyAndConsumeXmss` (height 6, first consume) | 429,272 |
+| `verifyAndConsumeXmss` (idempotent resubmit) | 354,053 |
+| `verifyXmssView` (height 6, no state change) | 290,886 |
+| `verifyAndRecordHypertree` (4 layers x height 3) | 1,283,818 |
 
-Gas is dominated by Keccak-256 calls in the WOTS+ chains and L-trees: one WOTS+ public key recovery costs 67 chains plus an L-tree, and a hypertree repeats this once per layer.
+Measured inside `PqStealthLeafGuardVerifierTest.test_gas_report` (excluding transaction intrinsic gas and calldata cost) using packed 32-byte RFC 8391 ADRS and zero-allocation scratch-buffer hashing. At 1,283,818 gas, the 4x3 hypertree fixture fits well under the EIP-7825 16,777,216 (2^24) transaction gas cap.
 
 ## Domain separation
 
@@ -49,7 +49,7 @@ The signed digest is `Hash(scheme || keyId || uint32(len(context)) || context ||
 - **Rollback across a restart without an external counter.** The boot ticket is stored on the same disk as the state, so a snapshot rollback followed by a process restart re-synchronises it. The guard therefore refuses stateful XMSS after any restart (`boot()`) unless an external monotonic counter exists, and falls back to the hypertree. Deployments that want stateful signing across restarts need a real monotonic counter.
 - **Counter trust.** Rollback detection with a counter assumes the counter is outside the snapshot domain and cannot be reset by the same fault that rolls back the disk. A counter restored together with the disk gives no protection.
 - **Device identity.** Multi-device restore detection assumes `deviceId` is derived from hardware and is not part of a backup. If a backup carries the device id, a restored copy looks like the original device.
-- **Hypertree index collisions.** The stateless index is derived from a hash truncated to the hypertree index space (12 bits in the fixtures). Two different messages can map to the same index, and signing two distinct digests at one index weakens the underlying WOTS+ keys. Production parameters need a much larger index space (for example 64 bits or more).
+- **Hypertree index collisions.** The stateless index is derived from a secret keyed PRF truncated to the hypertree index space (12 bits in the fixtures). Keying blocks offline chosen-message grinding by an adversary who knows only public keys, but birthday collisions still scale with the index bit-width. Two different messages can map to the same index, and signing two distinct digests at one index weakens the underlying WOTS+ keys. Production parameters need a much larger index space (for example 64 bits or more).
 - **Not constant time.** The TypeScript implementation is not hardened against timing or cache side channels.
 - **Not SPHINCS+ / SLH-DSA.** The construction follows RFC 8391 structure with Keccak-256 and is not interoperable with FIPS 205 encodings.
 - **Fixture sizes are small.** Tests use XMSS height 6 and a 12-bit hypertree for speed. Larger trees change performance, not the logic.

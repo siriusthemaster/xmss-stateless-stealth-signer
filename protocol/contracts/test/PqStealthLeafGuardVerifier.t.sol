@@ -288,4 +288,30 @@ contract PqStealthLeafGuardVerifierTest is Test {
         v.verifyAndRecordHypertree(keyId, context, hm, hs);
         emit log_named_uint("gas verifyAndRecordHypertree (4x3)", g0 - gasleft());
     }
+
+    function test_wrongHeightRegistrationDoesNotBlockOwner() public {
+        V v2 = new V();
+        string memory j = vm.readFile(FX);
+        bytes32 xr = vm.parseJsonBytes32(j, ".xmssRoot");
+        bytes32 xs = vm.parseJsonBytes32(j, ".xmssPubSeed");
+        bytes32 hr = vm.parseJsonBytes32(j, ".htRoot");
+        bytes32 hs = vm.parseJsonBytes32(j, ".htPubSeed");
+        // Front-run with the same roots/seeds but wrong heights produces a distinct keyId.
+        bytes32 wrongKeyId = v2.registerKey(xr, xs, 1, hr, hs, 1, 1);
+        bytes32 honestKeyId = v2.registerKey(xr, xs, xmssHeight, hr, hs, htLayerHeight, htLayers);
+        assertTrue(wrongKeyId != honestKeyId);
+        assertEq(honestKeyId, keyId);
+        (bytes memory m, V.XmssSig memory s) = _xmss(0);
+        assertTrue(v2.verifyXmssView(honestKeyId, context, m, s));
+    }
+
+    function test_hypertreeVerifyFitsUnderEip7825TxGasCap() public {
+        (bytes memory hm, V.HypertreeSig memory hs) = _ht(0);
+        uint256 g0 = gasleft();
+        V.RecordResult r = v.verifyAndRecordHypertree(keyId, context, hm, hs);
+        uint256 used = g0 - gasleft();
+        assertEq(uint256(r), uint256(V.RecordResult.Recorded));
+        emit log_named_uint("hypertree_verify_gas", used);
+        assertLt(used, 16_777_216, "hypertree verify must fit under EIP-7825 2^24 tx gas cap");
+    }
 }

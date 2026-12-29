@@ -1,7 +1,7 @@
 /** Generates cross-language fixtures: SDK signatures verified by the Solidity verifier. */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { LeafGuard, SimDevice, toHex, concatBytes, toByte } from "../src/index.ts";
+import { LeafGuard, SimDevice, toHex, fromHex, concatBytes, toByte } from "../src/index.ts";
 
 const master = new Uint8Array(32).fill(0x42);
 const device = new Uint8Array(32).fill(0x01);
@@ -9,9 +9,11 @@ const XMSS_H = 6;
 const HT = { layerHeight: 3, layers: 4 };
 const chainId = 31337n;
 
-// Context binds chain id and a placeholder verifier address slot; tests patch nothing: the fixture context
-// is opaque bytes to both sides.
-const context = concatBytes(new TextEncoder().encode("erc8441-stealth-spend"), toByte(chainId, 8));
+// Address the tests deploy the verifier at (first contract created by the default local anvil
+// account on chain 31337). The README requires the caller context to bind both the chain id and the
+// verifier address, so the fixture context is "erc8441-stealth-spend" || uint64(chainId) || verifier.
+const verifier = "0x5fbdb2315678afecb367f032d93f642f64180aa3";
+const context = concatBytes(new TextEncoder().encode("erc8441-stealth-spend"), toByte(chainId, 8), fromHex(verifier));
 
 const dev = new SimDevice({ monotonicCounter: true });
 const g = new LeafGuard(dev, { masterSeed: master, deviceId: device, xmssHeight: XMSS_H, hypertree: HT, context });
@@ -48,6 +50,8 @@ const out = {
   xmssHeight: XMSS_H,
   htLayerHeight: HT.layerHeight,
   htLayers: HT.layers,
+  chainId: Number(chainId),
+  verifier,
   context: enc(context),
   keyId: enc(pk.keyId),
   xmssRoot: enc(pk.xmss.root),

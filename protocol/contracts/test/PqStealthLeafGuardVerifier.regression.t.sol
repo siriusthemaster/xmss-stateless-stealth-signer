@@ -19,9 +19,18 @@ contract PqStealthLeafGuardVerifierRegressionTest is Test {
     uint8 htLayerHeight;
     uint8 htLayers;
 
+    /// The fixture context binds the verifier address, so the verifier must live at the address
+    /// recorded in the fixture. The verifier has no constructor or immutables, so etching the
+    /// runtime code of a fresh deployment there yields an identical, empty-storage instance.
+    function _deployAtFixtureAddress(string memory j) internal returns (V deployed) {
+        address at = vm.parseJsonAddress(j, ".verifier");
+        vm.etch(at, address(new V()).code);
+        deployed = V(at);
+    }
+
     function setUp() public {
-        v = new V();
         string memory j = vm.readFile(FX);
+        v = _deployAtFixtureAddress(j);
         context = vm.parseJsonBytes(j, ".context");
         xmssHeight = uint8(vm.parseJsonUint(j, ".xmssHeight"));
         htLayerHeight = uint8(vm.parseJsonUint(j, ".htLayerHeight"));
@@ -323,5 +332,74 @@ contract PqStealthLeafGuardVerifierRegressionTest is Test {
         // Out-of-range leaves never touch the bitmap of an in-range word.
         assertEq(v.leafBitmapWord(keyId, leaf >> 8), 0);
         assertFalse(v.isLeafConsumed(keyId, leaf));
+    }
+
+    // ---------------- deployment binding of the fixture context ----------------
+
+    function _contextFor(uint64 chainId, address verifier) internal pure returns (bytes memory) {
+        return abi.encodePacked("erc8441-stealth-spend", chainId, verifier);
+    }
+
+    function _registerFixtureKey(V target) internal returns (bytes32) {
+        string memory j = vm.readFile(FX);
+        return target.registerKey(
+            vm.parseJsonBytes32(j, ".xmssRoot"),
+            vm.parseJsonBytes32(j, ".xmssPubSeed"),
+            xmssHeight,
+            vm.parseJsonBytes32(j, ".htRoot"),
+            vm.parseJsonBytes32(j, ".htPubSeed"),
+            htLayerHeight,
+            htLayers
+        );
+    }
+
+    /// The fixture context is tag || uint64(chainId) || verifier address, as the README requires.
+    function test_fixtureContextBindsChainIdAndVerifierAddress() public view {
+        string memory j = vm.readFile(FX);
+        assertEq(vm.parseJsonUint(j, ".chainId"), block.chainid);
+        assertEq(vm.parseJsonAddress(j, ".verifier"), address(v));
+        assertEq(context, _contextFor(uint64(block.chainid), address(v)));
+        assertEq(context.length, 21 + 8 + 20);
+        (bytes memory m, V.XmssSig memory s) = _xmss(0);
+        assertTrue(v.verifyXmssView(keyId, context, m, s));
+        (bytes memory hm, V.HypertreeSig memory hs) = _ht(0);
+        assertTrue(v.verifyHypertreeView(keyId, context, hm, hs));
+    }
+
+    /// A second deployment with the same registered key rejects the fixture signatures once the caller
+    /// builds the context for that deployment, and nothing is recorded there.
+    function test_signaturesDoNotTransferToAnotherDeployment() public {
+        V other = new V();
+        assertTrue(address(other) != address(v));
+        bytes32 k2 = _registerFixtureKey(other);
+        assertEq(k2, keyId);
+        bytes memory otherCtx = _contextFor(uint64(block.chainid), address(other));
+        for (uint256 i = 0; i < 4; i++) {
+            (bytes memory m, V.XmssSig memory s) = _xmss(i);
+            assertFalse(other.verifyXmssView(k2, otherCtx, m, s));
+            vm.expectRevert(V.InvalidSignature.selector);
+            other.verifyAndConsumeXmss(k2, otherCtx, m, s);
+            assertFalse(other.isLeafConsumed(k2, s.leaf));
+        }
+        for (uint256 i = 0; i < 3; i++) {
+            (bytes memory hm, V.HypertreeSig memory hs) = _ht(i);
+            assertFalse(other.verifyHypertreeView(k2, otherCtx, hm, hs));
+            vm.expectRevert(V.InvalidSignature.selector);
+            other.verifyAndRecordHypertree(k2, otherCtx, hm, hs);
+        }
+    }
+
+    /// The same deployment address on another chain id gives a different context, so signatures fail.
+    function test_signaturesDoNotTransferToAnotherChainId() public {
+        uint64 otherChain = uint64(block.chainid) + 1;
+        vm.chainId(otherChain);
+        bytes memory otherCtx = _contextFor(otherChain, address(v));
+        assertTrue(keccak256(otherCtx) != keccak256(context));
+        (bytes memory m, V.XmssSig memory s) = _xmss(0);
+        assertFalse(v.verifyXmssView(keyId, otherCtx, m, s));
+        vm.expectRevert(V.InvalidSignature.selector);
+        v.verifyAndConsumeXmss(keyId, otherCtx, m, s);
+        (bytes memory hm, V.HypertreeSig memory hs) = _ht(0);
+        assertFalse(v.verifyHypertreeView(keyId, otherCtx, hm, hs));
     }
 }

@@ -14,9 +14,18 @@ contract PqStealthLeafGuardVerifierTest is Test {
 
     string constant FX = "./test/fixtures/leafguard.json";
 
+    /// The fixture context binds the verifier address, so the verifier must live at the address
+    /// recorded in the fixture. The verifier has no constructor or immutables, so etching the
+    /// runtime code of a fresh deployment there yields an identical, empty-storage instance.
+    function _deployAtFixtureAddress(string memory j) internal returns (V deployed) {
+        address at = vm.parseJsonAddress(j, ".verifier");
+        vm.etch(at, address(new V()).code);
+        deployed = V(at);
+    }
+
     function setUp() public {
-        v = new V();
         string memory j = vm.readFile(FX);
+        v = _deployAtFixtureAddress(j);
         context = vm.parseJsonBytes(j, ".context");
         xmssHeight = uint8(vm.parseJsonUint(j, ".xmssHeight"));
         htLayerHeight = uint8(vm.parseJsonUint(j, ".htLayerHeight"));
@@ -151,8 +160,10 @@ contract PqStealthLeafGuardVerifierTest is Test {
             htLayers
         );
         assertEq(k2, keyId);
-        bytes memory bound = abi.encodePacked(context, address(v));
-        assertFalse(other.verifyXmssView(k2, bound, m, s));
+        // The fixture context binds address(v); the context a caller builds for `other` differs.
+        bytes memory otherCtx = abi.encodePacked("erc8441-stealth-spend", uint64(block.chainid), address(other));
+        assertFalse(other.verifyXmssView(k2, otherCtx, m, s));
+        assertTrue(v.verifyXmssView(keyId, context, m, s));
     }
 
     function test_badLengths_revert() public {

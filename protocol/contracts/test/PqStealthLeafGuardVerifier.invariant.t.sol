@@ -111,9 +111,18 @@ contract PqStealthLeafGuardInvariantTest is StdInvariant, Test {
     LeafGuardHandler handler;
     bytes32 keyId;
 
+    /// The fixture context binds the verifier address, so the verifier must live at the address
+    /// recorded in the fixture. The verifier has no constructor or immutables, so etching the
+    /// runtime code of a fresh deployment there yields an identical, empty-storage instance.
+    function _deployAtFixtureAddress(string memory j) internal returns (V deployed) {
+        address at = vm.parseJsonAddress(j, ".verifier");
+        vm.etch(at, address(new V()).code);
+        deployed = V(at);
+    }
+
     function setUp() public {
-        v = new V();
         string memory j = vm.readFile("./test/fixtures/leafguard.json");
+        v = _deployAtFixtureAddress(j);
         bytes memory context = vm.parseJsonBytes(j, ".context");
         keyId = v.registerKey(
             vm.parseJsonBytes32(j, ".xmssRoot"),

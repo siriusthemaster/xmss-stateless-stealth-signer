@@ -33,16 +33,18 @@ Author: Sirius (@siriusthemaster)
 
 | Call | Gas |
 | --- | --- |
-| `verifyAndConsumeXmss` (height 6, first consume) | 429,272 |
-| `verifyAndConsumeXmss` (idempotent resubmit) | 354,053 |
-| `verifyXmssView` (height 6, no state change) | 290,886 |
-| `verifyAndRecordHypertree` (4 layers x height 3) | 1,283,818 |
+| `verifyAndConsumeXmss` (height 6, first consume) | 428,925 |
+| `verifyAndConsumeXmss` (idempotent resubmit) | 349,706 |
+| `verifyXmssView` (height 6, no state change) | 286,165 |
+| `verifyAndRecordHypertree` (4 layers x height 3) | 1,231,726 |
 
-Measured inside `PqStealthLeafGuardVerifierTest.test_gas_report` (excluding transaction intrinsic gas and calldata cost) using packed 32-byte RFC 8391 ADRS and zero-allocation scratch-buffer hashing. At 1,283,818 gas, the 4x3 hypertree fixture fits well under the EIP-7825 16,777,216 (2^24) transaction gas cap.
+Measured inside `PqStealthLeafGuardVerifierTest.test_gas_report` (excluding transaction intrinsic gas and calldata cost) using packed 32-byte RFC 8391 ADRS and zero-allocation scratch-buffer hashing. At 1,231,726 gas, the 4x3 hypertree fixture fits well under the EIP-7825 16,777,216 (2^24) transaction gas cap.
 
 ## Domain separation
 
 The signed digest is `Hash(scheme || keyId || uint32(len(context)) || context || message)`, identical in the SDK and the verifier. The verifier does not read `chainid` or `address(this)` itself. Callers MUST encode the chain id and the verifier address into `context`; otherwise a signature can be replayed on another chain or deployment that registered the same key.
+
+The fixtures follow this rule: their context is `"erc8441-stealth-spend" || uint64(chainId) || verifier`, with chain id 31337 and the verifier deployed at the address recorded in `leafguard.json` (`chainId` and `verifier` fields).
 
 ## What proofs and tests do not cover
 
